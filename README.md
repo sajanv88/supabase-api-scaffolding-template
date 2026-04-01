@@ -249,6 +249,152 @@ uvicorn src.api.api:app --host 0.0.0.0 --port 8000 --workers 4
 - **Interactive Docs**: http://localhost:8000/docs
 - **Health Check**: http://localhost:8000/health
 
+### 7. Docker
+
+Build and run the API as a container:
+
+```bash
+# Build the image
+docker build -t supabase-auth-api:0.1.0 .
+
+# Run with environment variables
+docker run -p 8000:8000 \
+  -e SUPABASE_URL=https://your-project-ref.supabase.co \
+  -e SUPABASE_KEY=your-anon-key \
+  -e SUPABASE_JWT_SECRET=your-jwt-secret \
+  supabase-auth-api:0.1.0
+
+# Or pass an env file
+docker run -p 8000:8000 --env-file .env supabase-auth-api:0.1.0
+```
+
+The Dockerfile uses a multi-stage build with `python:3.10-slim`, runs as a non-root user, and includes a `/health` healthcheck.
+
+### 8. Kubernetes Deployment (Helm)
+
+A Helm chart is provided under `helm/supabase-auth-api/` for deploying to Kubernetes.
+
+#### Prerequisites
+
+- A Kubernetes cluster (minikube, EKS, GKE, AKS, etc.)
+- [Helm 3](https://helm.sh/docs/intro/install/) installed
+- The Docker image pushed to a container registry accessible by the cluster
+
+#### Quick Start
+
+```bash
+# Push your image to a registry first
+docker tag supabase-auth-api:0.1.0 your-registry/supabase-auth-api:0.1.0
+docker push your-registry/supabase-auth-api:0.1.0
+
+# Install the chart with inline secrets
+helm install my-api helm/supabase-auth-api \
+  --set image.repository=your-registry/supabase-auth-api \
+  --set image.tag=0.1.0 \
+  --set secrets.SUPABASE_URL=https://your-project-ref.supabase.co \
+  --set secrets.SUPABASE_KEY=your-anon-key \
+  --set secrets.SUPABASE_JWT_SECRET=your-jwt-secret
+```
+
+#### Using an Existing Kubernetes Secret
+
+For production, create the secret separately (or use an external secrets operator) and reference it:
+
+```bash
+# Create a K8s secret manually
+kubectl create secret generic my-supabase-secrets \
+  --from-literal=SUPABASE_URL=https://your-project-ref.supabase.co \
+  --from-literal=SUPABASE_KEY=your-anon-key \
+  --from-literal=SUPABASE_JWT_SECRET=your-jwt-secret
+
+# Install the chart referencing the existing secret
+helm install my-api helm/supabase-auth-api \
+  --set image.repository=your-registry/supabase-auth-api \
+  --set image.tag=0.1.0 \
+  --set existingSecret=my-supabase-secrets
+```
+
+#### Using a Custom Values File
+
+Create a `my-values.yaml`:
+
+```yaml
+replicaCount: 2
+
+image:
+  repository: your-registry/supabase-auth-api
+  tag: "0.1.0"
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+  hosts:
+    - host: api.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: api-tls
+      hosts:
+        - api.example.com
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 75
+
+env:
+  LOG_LEVEL: "WARNING"
+  DEBUG: "false"
+  CORS_ORIGINS: '["https://example.com"]'
+
+existingSecret: my-supabase-secrets
+```
+
+```bash
+helm install my-api helm/supabase-auth-api -f my-values.yaml
+```
+
+#### Useful Helm Commands
+
+```bash
+# Upgrade an existing release
+helm upgrade my-api helm/supabase-auth-api -f my-values.yaml
+
+# Preview rendered templates without installing
+helm template my-api helm/supabase-auth-api -f my-values.yaml
+
+# Lint the chart
+helm lint helm/supabase-auth-api
+
+# Run the built-in connection test
+helm test my-api
+
+# Uninstall
+helm uninstall my-api
+```
+
+#### Key Helm Values
+
+| Value | Description | Default |
+|-------|-------------|---------|
+| `replicaCount` | Number of pod replicas | `1` |
+| `image.repository` | Container image repository | `supabase-auth-api` |
+| `image.tag` | Image tag (defaults to `appVersion`) | `""` |
+| `ingress.enabled` | Enable Ingress resource | `false` |
+| `autoscaling.enabled` | Enable HorizontalPodAutoscaler | `false` |
+| `autoscaling.minReplicas` | Minimum replicas for HPA | `1` |
+| `autoscaling.maxReplicas` | Maximum replicas for HPA | `5` |
+| `resources.requests.cpu` | CPU request | `100m` |
+| `resources.requests.memory` | Memory request | `128Mi` |
+| `env.*` | Non-sensitive environment variables | see `values.yaml` |
+| `secrets.*` | Sensitive values (creates a K8s Secret) | `""` |
+| `existingSecret` | Name of a pre-existing K8s Secret | `""` |
+| `serviceAccount.create` | Create a ServiceAccount | `true` |
+
 #### Test OAuth Flow
 
 1. Navigate to `src/tests/oauth/oauth_test.html`
@@ -327,6 +473,20 @@ supabase-api-scaffolding-template/
 │       └── oauth/
 │           ├── oauth_test.html   # Interactive OAuth testing
 │           └── README.md         # OAuth testing guide
+├── helm/
+│   └── supabase-auth-api/       # Helm chart for Kubernetes deployment
+│       ├── Chart.yaml
+│       ├── values.yaml
+│       └── templates/
+│           ├── _helpers.tpl
+│           ├── deployment.yaml
+│           ├── service.yaml
+│           ├── secret.yaml
+│           ├── ingress.yaml
+│           ├── serviceaccount.yaml
+│           └── hpa.yaml
+├── Dockerfile                   # Multi-stage Docker build
+├── .dockerignore                # Docker build exclusions
 ├── .env                         # Environment variables (create this)
 ├── .gitignore                   # Git ignore rules
 ├── requirements.txt             # Python dependencies
@@ -392,6 +552,9 @@ Before deploying to production:
 - [ ] Test OAuth flow with production URLs
 - [ ] Configure Supabase RLS policies if using database
 - [ ] Set up backup/disaster recovery for secrets
+- [ ] Use `existingSecret` or an external secrets operator instead of inline `secrets.*` values in Helm
+- [ ] Enable `ingress` with TLS and set a real hostname
+- [ ] Enable `autoscaling` and tune resource requests/limits
 
 ## Security Considerations
 
